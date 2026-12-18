@@ -1090,9 +1090,47 @@ var define, module, exports;
     return peaks;
   }
 
+  // ¿Los datos son una lista de picos discretos o un perfil continuo?
+  //
+  // Vale primero lo que declare el archivo (cvParam de espectro centroidal).
+  // Pero hay archivos que traen la lista de picos sin declararla, y tratarlos
+  // como perfil tiene dos consecuencias feas: se los dibuja uniendo pico con
+  // pico, lo que muestra un espectro que no existe, y se les corre la
+  // detección de picos encima, que sobre una lista ya elegida no significa
+  // nada y además la recorta con el tope.
+  //
+  // El respaldo mira el espaciado entre masas consecutivas. Un perfil de TOF
+  // muestrea muy por debajo de 1 Da —si no, no habría forma de pico que
+  // medir—, así que una separación mediana de 1 Da o más sólo puede ser una
+  // lista de picos. Se exige además que haya pocos puntos: un perfil tiene
+  // decenas de miles y una lista de picos, cientos. Con las dos condiciones
+  // juntas, confundir un perfil con una lista es prácticamente imposible.
+  //
+  // Se memoiza porque esto se consulta en cada redibujado, incluido el del
+  // mouse moviéndose sobre el gráfico.
+  function isPeakList(sample) {
+    if (sample._esListaDePicos !== undefined) return sample._esListaDePicos;
+    let resultado;
+    if (sample.isCentroid && !sample.isProfile) {
+      resultado = true;
+    } else {
+      const mz = sample.mz;
+      if (!mz || mz.length < 3 || mz.length >= 5000) {
+        resultado = false;
+      } else {
+        const saltos = [];
+        for (let i = 1; i < mz.length; i++) saltos.push(mz[i] - mz[i - 1]);
+        saltos.sort((a, b) => a - b);
+        resultado = saltos[saltos.length >> 1] >= 1;
+      }
+    }
+    sample._esListaDePicos = resultado;
+    return resultado;
+  }
+
   function computePeaks(sample, opts) {
     if (!sample.mz || !sample.intensity || sample.mz.length !== sample.intensity.length) return [];
-    if (sample.isCentroid && !sample.isProfile) return peaksFromCentroid(sample.mz, sample.intensity);
+    if (isPeakList(sample)) return peaksFromCentroid(sample.mz, sample.intensity);
     return pickPeaksFromProfile(sample.mz, sample.intensity, opts);
   }
 
@@ -1538,25 +1576,41 @@ ${analytesXml}
     ctx.lineTo(W, plotH);
     ctx.stroke();
 
-    // Trazo del espectro.
+    // Trazo del espectro. Una lista de picos se dibuja como barras verticales
+    // desde la línea de base: unir pico con pico mostraría una señal continua
+    // entre masas donde no se midió nada. El perfil sí es una señal continua,
+    // así que ese se traza unido.
+    const listaDePicos = isPeakList(sample);
     ctx.strokeStyle = '#38bdf8';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    let started = false;
-    for (let i = 0; i < mz.length; i++) {
-      if (mz[i] < minMz || mz[i] > maxMz) continue;
-      const x = xOf(mz[i]), y = yOf(intensity[i]);
-      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+    if (listaDePicos) {
+      for (let i = 0; i < mz.length; i++) {
+        if (mz[i] < minMz || mz[i] > maxMz) continue;
+        const x = xOf(mz[i]);
+        ctx.moveTo(x, plotH);
+        ctx.lineTo(x, yOf(intensity[i]));
+      }
+    } else {
+      let started = false;
+      for (let i = 0; i < mz.length; i++) {
+        if (mz[i] < minMz || mz[i] > maxMz) continue;
+        const x = xOf(mz[i]), y = yOf(intensity[i]);
+        if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+      }
     }
     ctx.stroke();
 
-    // Picos detectados.
-    ctx.fillStyle = '#f5a524';
-    for (const p of sample.peaks) {
-      const x = xOf(p.mz), y = yOf(p.intensity);
-      ctx.beginPath();
-      ctx.arc(x, y, 4, 0, Math.PI * 2);
-      ctx.fill();
+    // Marca de los picos detectados. En una lista de picos cada barra YA es un
+    // pico, así que marcarlos todos sería ruido: se omite.
+    if (!listaDePicos) {
+      ctx.fillStyle = '#f5a524';
+      for (const p of sample.peaks) {
+        const x = xOf(p.mz), y = yOf(p.intensity);
+        ctx.beginPath();
+        ctx.arc(x, y, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     if (hoverMz == null) return null;
@@ -1618,7 +1672,7 @@ ${analytesXml}
     card.dataset.id = sample.localId;
 
     const warnBadges = sample.warnings.map(w => `<span class="badge warn">${escapeXml(w)}</span>`).join('');
-    const typeBadge = sample.isCentroid
+    const typeBadge = isPeakList(sample)
       ? 'picos del archivo'
       : (sample.isProfile ? 'perfil · picos detectados' : 'tipo desconocido');
     const quality = describeQuality(sample);
